@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from minux.typing_engine import (  # noqa: E402
     TypingProfile, build_plan, run_plan, HARD_CEILING_WPM, source_progress,
+    prepend_backspace, resume_point,
 )
 from minux.platform_input import SimulationSink  # noqa: E402
 
@@ -98,6 +99,27 @@ def test_source_progress_tracks_text_not_typos():
     assert plan.printable_chars > len(SAMPLE)   # some typos happened
     clean = source_progress(build_plan(SAMPLE, TypingProfile(wpm=70), seed=3))
     assert clean == list(range(len(SAMPLE) + 1))
+
+
+def test_resume_from_every_stop_point_reproduces_text():
+    prof = TypingProfile(wpm=160, typo_chance=0.4)
+    plan = build_plan(SAMPLE, prof, seed=9)
+    strays = 0
+    for stop in range(1, len(plan.strokes)):
+        sink = SimulationSink()
+        state = {"sent": 0}
+        run_plan(plan, sink, should_abort=lambda: state["sent"] >= stop,
+                 on_stroke=lambda n: state.update(sent=n), sleep=lambda _s: None)
+        assert state["sent"] == stop
+        src, stray = resume_point(plan, stop)
+        strays += stray
+        rest = build_plan(SAMPLE[src:], prof, seed=stop)
+        if stray:
+            prepend_backspace(rest, prof)
+            assert rest.strokes[1].delay >= prof.floor_delay()   # still human pace
+        run_plan(rest, sink, sleep=lambda _s: None)
+        assert sink.text == SAMPLE, (stop, stray)
+    assert strays > 0
 
 
 def _run_all():

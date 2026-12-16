@@ -73,6 +73,11 @@ def _playsel(line, poly, oval, arc, rect, c, a):
     poly([13, 11, 13, 21, 21, 16], fill=a)            # play triangle
 
 
+def _resume(line, poly, oval, arc, rect, c, a):
+    rect(4, 5, 7, 19, col=a, fill=a, w=1.0)           # bar: where typing stopped
+    poly([10, 5, 10, 19, 21, 12], fill=a)             # play triangle
+
+
 def _highlight(line, poly, oval, arc, rect, c, a):
     rect(3, 17, 21, 21, col=a, fill=a, w=1.0)         # the colour swatch / marked band
     poly([8, 14, 15, 4, 19, 7, 12, 17], fill="")
@@ -161,7 +166,8 @@ def _zoomout(line, poly, oval, arc, rect, c, a):
 
 
 _ICONS = {
-    "reset": _reset, "paste": _paste, "play": _play, "playsel": _playsel, "stop": _stop,
+    "reset": _reset, "paste": _paste, "play": _play, "playsel": _playsel,
+    "resume": _resume, "stop": _stop,
     "highlight": _highlight, "eraser": _eraser,
     "clock": _clock, "mouse": _mouse, "pencil": _pencil, "turtle": _turtle,
     "walk": _walk, "rabbit": _rabbit, "bolt": _bolt, "keyboard": _keyboard,

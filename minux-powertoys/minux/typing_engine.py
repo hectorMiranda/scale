@@ -214,6 +214,26 @@ def source_progress(plan: TypingPlan) -> List[int]:
     return out
 
 
+def resume_point(plan: TypingPlan, strokes_sent: int) -> Tuple[int, bool]:
+    """Where a run stopped after ``strokes_sent`` strokes can pick up again.
+
+    Returns ``(source_chars_done, stray_typo)``. ``stray_typo`` is True when the
+    run halted between a typo and its backspace, so a wrong character is still
+    sitting in the target and must be erased before continuing.
+    """
+    strokes = plan.strokes
+    printed = sum(1 for s in strokes[:strokes_sent] if s.kind == "char")
+    stray = 0 < strokes_sent < len(strokes) and strokes[strokes_sent].kind == "backspace"
+    return source_progress(plan)[printed], stray
+
+
+def prepend_backspace(plan: TypingPlan, profile: TypingProfile) -> None:
+    """Make ``plan`` erase one stray character first, still at a human pace."""
+    if plan.strokes:
+        plan.strokes[0].delay = max(plan.strokes[0].delay, profile.floor_delay())
+    plan.strokes.insert(0, Keystroke(0.0, "", "backspace"))
+
+
 def _jittered(
     base: float,
     floor: float,
@@ -243,17 +263,19 @@ def run_plan(
     *,
     should_abort: Optional[Callable[[], bool]] = None,
     on_progress: Optional[Callable[[int, int], None]] = None,
+    on_stroke: Optional[Callable[[int], None]] = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     """Execute ``plan`` against ``sink``.
 
     ``sink`` must expose ``send_char(ch)`` and ``backspace()``. ``should_abort``
     is polled before every keystroke so the UI can cancel (panic key, mouse in a
-    corner, window closed). Returns the number of printable characters emitted.
+    corner, window closed). ``on_stroke`` gets the number of strokes (backspaces
+    included) sent so far. Returns the number of printable characters emitted.
     """
     total = plan.printable_chars
     done = 0
-    for stroke in plan.strokes:
+    for sent, stroke in enumerate(plan.strokes, 1):
         if should_abort and should_abort():
             break
         if stroke.delay > 0:
@@ -268,8 +290,12 @@ def run_plan(
                 remaining -= chunk
         if stroke.kind == "backspace":
             sink.backspace()
+            if on_stroke:
+                on_stroke(sent)
             continue
         sink.send_char(stroke.char)
+        if on_stroke:
+            on_stroke(sent)
         done += 1
         if on_progress:
             on_progress(done, total)

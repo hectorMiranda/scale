@@ -13,6 +13,7 @@ Flow:
 
 Panic stop: press Esc, click *Stop*, or (on by default) just move the mouse --
 typing halts the moment the pointer moves from where it was when typing began.
+*Resume* then continues from the exact character where it stopped.
 """
 
 from __future__ import annotations
@@ -28,7 +29,9 @@ try:
 except Exception:  # pragma: no cover - headless
     tk = None  # type: ignore
 
-from ..typing_engine import TypingProfile, build_plan, run_plan, source_progress
+from ..typing_engine import (
+    TypingProfile, build_plan, prepend_backspace, resume_point, run_plan, source_progress,
+)
 from ..platform_input import IS_WINDOWS, make_default_sink, mouse_moved, get_cursor_pos
 from ..widgets import LineNumberedText, IconButton, RibbonGroup, RIBBON_BG
 
@@ -74,6 +77,9 @@ class KeyboardMePanel(_Base):
         self.typed_color = DEFAULT_TYPED_COLOR   # "" = don't mark typed text
         self._src_map = [0]          # printable keystrokes -> source chars typed
         self._marked = 0             # source chars already tagged this run
+        self._active_plan = None     # plan of the current/last run
+        self._run_total = 0          # chars in the whole run, across resumes
+        self._resume = None          # {"stray", "total"} once a run was cut short
         self._build_ui()
         self.winfo_toplevel().bind("<Escape>", lambda _e: self._stop())
         self.after(60, self._pump)
@@ -174,6 +180,10 @@ class KeyboardMePanel(_Base):
         self.type_sel_btn = self._ib(g.body, "playsel", "Type selection",
                                      self._start_selection, accent="#1a8a4a")
         self.type_sel_btn.pack(side="left")
+        self.resume_btn = self._ib(g.body, "resume", "Resume", self._start_resume,
+                                   accent="#1a8a4a")
+        self.resume_btn.pack(side="left")
+        self.resume_btn.set_enabled(False)
         self.stop_btn = self._ib(g.body, "stop", "Stop", self._stop, accent="#c0392b")
         self.stop_btn.pack(side="left")
         self.stop_btn.set_enabled(False)
@@ -379,6 +389,7 @@ class KeyboardMePanel(_Base):
         return ""
 
     def _set_text(self, value: str) -> None:
+        self._resume = None          # new content: the old stop point is meaningless
         self.text.delete("1.0", "end")
         if value:
             self.text.insert("1.0", value)
@@ -444,6 +455,7 @@ class KeyboardMePanel(_Base):
         running = bool(self._worker and self._worker.is_alive())
         if hasattr(self, "type_sel_btn"):
             self.type_sel_btn.set_enabled(bool(sel) and not running)
+            self.resume_btn.set_enabled(bool(self._resume_text()) and not running)
         text = sel or self._get_text()
         n = len(text)
         if not n:
@@ -556,28 +568,74 @@ class KeyboardMePanel(_Base):
         if not sel:
             messagebox.showinfo("KeyboardMe", "Select some text in the editor first.")
             return
-        self._begin(sel, self.text.index("sel.first"))
+        self._begin(sel, self.text.index("sel.first"), selection=True)
 
-    def _begin(self, text: str, start_index: str = "1.0") -> None:
+    def _resume_text(self) -> str:
+        """What is left to type after an interrupted run, or ""."""
+        if not self._resume:
+            return ""
+        return self.text.get("km_resume", "km_resume_end")
+
+    def _start_resume(self) -> None:
+        """Continue an interrupted run from where it stopped."""
+        text = self._resume_text()
+        if text:
+            self._begin(text, self.text.index("km_resume"), resume=self._resume)
+
+    def _save_resume_point(self, strokes_sent: int) -> None:
+        """Remember where the run that just stopped got to.
+
+        Kept as Tk marks so the point follows the text if it is edited before
+        resuming. If nothing was sent (cancelled in the countdown) any earlier
+        stop point is left alone.
+        """
+        if not strokes_sent:
+            return
+        if strokes_sent >= len(self._active_plan.strokes):
+            self._resume = None
+            return
+        src, stray = resume_point(self._active_plan, strokes_sent)
+        self._set_mark("km_resume", f"km_start + {src} chars", "left")
+        self._set_mark("km_resume_end", "km_end", self.text.mark_gravity("km_end"))
+        self._resume = {"stray": stray, "total": self._run_total}
+
+    def _set_mark(self, name: str, index: str, gravity: str) -> None:
+        self.text.mark_set(name, index)
+        self.text.mark_gravity(name, gravity)
+
+    def _begin(self, text: str, start_index: str = "1.0", selection: bool = False,
+               resume: Optional[dict] = None) -> None:
         if self._worker and self._worker.is_alive():
             return
         prof = self._profile()
+        total = max(resume["total"], len(text)) if resume else len(text)
         if self.mode.get() == "duration":
-            plan = build_plan(text, prof,
-                              target_seconds=max(self.duration_min.get(), 0.1) * 60.0)
+            # The duration covers the whole text; a resumed run gets its share.
+            seconds = max(self.duration_min.get(), 0.1) * 60.0 * len(text) / total
+            plan = build_plan(text, prof, target_seconds=seconds)
         else:
             plan = build_plan(text, prof)
+        if resume and resume["stray"]:
+            prepend_backspace(plan, prof)
+        self._active_plan = plan
+        self._run_total = total
 
         # Remember where this text starts in the editor; the mark rides along
         # if the text is edited mid-run, so progress marks land correctly.
-        self.text.mark_set("km_start", start_index)
-        self.text.mark_gravity("km_start", "left")
+        self._set_mark("km_start", start_index, "left")
+        # Text appended at the very end belongs to a full run, not a selection.
+        if resume:
+            self._set_mark("km_end", "km_resume_end", self.text.mark_gravity("km_resume_end"))
+        else:
+            self._set_mark("km_end", f"km_start + {len(text)} chars",
+                           "left" if selection else "right")
         self._src_map = source_progress(plan)
         self._marked = 0
 
         self._abort.clear()
         self.type_btn.set_enabled(False)
         self.type_sel_btn.set_enabled(False)
+        self.resume_btn.set_enabled(False)
         self.stop_btn.set_enabled(True)
         self.progress.configure(maximum=max(plan.printable_chars, 1), value=0)
         cd = max(0, int(self.countdown.get()))
@@ -588,7 +646,7 @@ class KeyboardMePanel(_Base):
     def _run(self, plan, countdown, stop_on_move) -> None:
         for remaining in range(countdown, 0, -1):
             if self._abort.is_set():
-                self._events.put(("done", "Cancelled."))
+                self._events.put(("done", "Cancelled.", 0))
                 return
             self._events.put(("banner", f"Typing in {remaining}...", "#7c3aee"))
             self._events.put(("status", "Click your target window now."))
@@ -614,19 +672,26 @@ class KeyboardMePanel(_Base):
         def on_progress(done, total):
             self._events.put(("progress", done, total))
 
+        sent = 0
+
+        def on_stroke(n):
+            nonlocal sent
+            sent = n
+
         try:
-            done = run_plan(plan, sink, should_abort=should_abort, on_progress=on_progress)
+            done = run_plan(plan, sink, should_abort=should_abort, on_progress=on_progress,
+                            on_stroke=on_stroke)
         except Exception as exc:
             self._events.put(("banner", "", "#7c3aee"))
-            self._events.put(("done", f"Error: {exc}"))
+            self._events.put(("done", f"Error: {exc}", sent))
             return
 
         self._events.put(("banner", "", "#7c3aee"))
         if self._abort.is_set():
-            self._events.put(("done", f"Stopped after {done} chars."))
+            self._events.put(("done", f"Stopped after {done} chars.", sent))
         else:
             tail = "" if IS_WINDOWS else f"  [simulated] -> {getattr(sink, 'text', '')[:40]!r}"
-            self._events.put(("done", f"Done - typed {done} chars.{tail}"))
+            self._events.put(("done", f"Done - typed {done} chars.{tail}", sent))
 
     def _stop(self) -> None:
         self._abort.set()
@@ -677,12 +742,18 @@ class KeyboardMePanel(_Base):
                     self._mark_typed(evt[1])
                     self.status.configure(text=f"Typing... {evt[1]}/{evt[2]}")
                 elif kind == "done":
+                    self._worker = None
+                    self._save_resume_point(evt[2])
                     self.type_btn.set_enabled(True)
                     self.stop_btn.set_enabled(False)
-                    self._refresh_estimate()   # re-enables Type selection if still selected
+                    self._refresh_estimate()   # re-enables Type selection / Resume
                     self.banner.configure(text="")
                     self._stop_flash()
-                    self.status.configure(text=evt[1])
+                    msg = evt[1]
+                    if self._resume_text():
+                        line, col = self.text.index("km_resume").split(".")
+                        msg += f" Resume continues from Ln {line}, Col {int(col) + 1}."
+                    self.status.configure(text=msg)
         except queue.Empty:
             pass
         self.after(60, self._pump)
