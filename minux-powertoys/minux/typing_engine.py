@@ -265,6 +265,7 @@ def run_plan(
     on_progress: Optional[Callable[[int, int], None]] = None,
     on_stroke: Optional[Callable[[int], None]] = None,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """Execute ``plan`` against ``sink``.
 
@@ -275,25 +276,32 @@ def run_plan(
     """
     total = plan.printable_chars
     done = 0
+    spent = 0.0   # time the previous keystroke itself took (the sink holds keys down)
     for sent, stroke in enumerate(plan.strokes, 1):
         if should_abort and should_abort():
             break
-        if stroke.delay > 0:
+        # Each delay is press-to-press. Time already spent holding the last key
+        # counts towards it, so the cadence (and the human cap) is unchanged:
+        # the gap between presses is never shorter than the planned delay.
+        remaining = stroke.delay - spent
+        if remaining > 0:
             # Sleep in small slices so an abort is responsive even on a long
             # "thinking" pause.
-            remaining = stroke.delay
             while remaining > 0:
                 if should_abort and should_abort():
                     return done
                 chunk = min(remaining, 0.05)
                 sleep(chunk)
                 remaining -= chunk
+        t0 = clock()
         if stroke.kind == "backspace":
             sink.backspace()
+            spent = clock() - t0
             if on_stroke:
                 on_stroke(sent)
             continue
         sink.send_char(stroke.char)
+        spent = clock() - t0
         if on_stroke:
             on_stroke(sent)
         done += 1

@@ -14,7 +14,9 @@ same mechanism on-screen keyboards and accessibility tools use.
 
 from __future__ import annotations
 
+import random
 import sys
+import time
 from typing import List, Optional, Tuple
 
 IS_WINDOWS = sys.platform.startswith("win")
@@ -104,15 +106,30 @@ if IS_WINDOWS:  # pragma: no cover - exercised only on Windows
         ki = _KEYBDINPUT(vk, 0, flags, 0, None)
         return _INPUT(INPUT_KEYBOARD, _INPUTunion(ki=ki))
 
+    # How long each key is held down, in seconds. Sending key-down and key-up
+    # in the same instant (a zero-length press) is something no keyboard does,
+    # and some targets -- Remote Desktop / VM consoles, browser apps, anything
+    # that polls key state -- silently drop such presses, losing characters.
+    # A short, slightly varied hold makes every press look like a real one.
+    KEY_HOLD = (0.018, 0.032)
+
+    def _hold() -> None:
+        time.sleep(random.uniform(*KEY_HOLD))
+
+    def _press(down: List[_INPUT], up: List[_INPUT]) -> None:
+        _send(down)
+        _hold()
+        _send(up)
+
     class WindowsSendInputSink:
         """Types into the currently focused window via SendInput."""
 
         def send_char(self, ch: str) -> None:
             if ch == "\n" or ch == "\r":
-                _send([_key_vk(VK_RETURN, False), _key_vk(VK_RETURN, True)])
+                _press([_key_vk(VK_RETURN, False)], [_key_vk(VK_RETURN, True)])
                 return
             if ch == "\t":
-                _send([_key_vk(VK_TAB, False), _key_vk(VK_TAB, True)])
+                _press([_key_vk(VK_TAB, False)], [_key_vk(VK_TAB, True)])
                 return
             cp = ord(ch)
             if cp > 0xFFFF:
@@ -120,15 +137,13 @@ if IS_WINDOWS:  # pragma: no cover - exercised only on Windows
                 cp -= 0x10000
                 hi = 0xD800 + (cp >> 10)
                 lo = 0xDC00 + (cp & 0x3FF)
-                _send([
-                    _key_unicode(hi, False), _key_unicode(hi, True),
-                    _key_unicode(lo, False), _key_unicode(lo, True),
-                ])
+                _press([_key_unicode(hi, False)], [_key_unicode(hi, True)])
+                _press([_key_unicode(lo, False)], [_key_unicode(lo, True)])
                 return
-            _send([_key_unicode(cp, False), _key_unicode(cp, True)])
+            _press([_key_unicode(cp, False)], [_key_unicode(cp, True)])
 
         def backspace(self) -> None:
-            _send([_key_vk(VK_BACK, False), _key_vk(VK_BACK, True)])
+            _press([_key_vk(VK_BACK, False)], [_key_vk(VK_BACK, True)])
 
     def get_cursor_pos() -> Tuple[int, int]:
         pt = wintypes.POINT()

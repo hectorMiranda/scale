@@ -122,6 +122,32 @@ def test_resume_from_every_stop_point_reproduces_text():
     assert strays > 0
 
 
+def test_key_hold_time_counts_towards_delay_but_never_shortens_it():
+    # A sink that takes time per key (holding it down) must not slow the plan,
+    # nor make press-to-press gaps shorter than planned.
+    prof = TypingProfile(wpm=160, max_human_wpm=160)
+    plan = build_plan(SAMPLE, prof, seed=4)
+    now = [0.0]
+    presses = []
+
+    class SlowSink(SimulationSink):
+        def send_char(self, ch):
+            presses.append(now[0])
+            now[0] += 0.03            # 30 ms key hold
+            super().send_char(ch)
+
+    def sleep(s):
+        now[0] += s
+
+    sink = SlowSink()
+    run_plan(plan, sink, sleep=sleep, clock=lambda: now[0])
+    assert sink.text == SAMPLE
+    gaps = [b - a for a, b in zip(presses, presses[1:])]
+    planned = [s.delay for s in plan.strokes[1:]]
+    assert all(g >= p - 1e-9 for g, p in zip(gaps, planned))
+    assert abs(presses[-1] - (plan.total_seconds)) < 1e-6   # no extra drift
+
+
 def _run_all():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0
